@@ -1,0 +1,67 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4-alpine
+    container_name: ncrtc-bms-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ncrtc_bms}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ncrtc_bms_secret}
+      POSTGRES_DB: ${POSTGRES_DB:-ncrtc_bms_db}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-ncrtc_bms} -d ${POSTGRES_DB:-ncrtc_bms_db}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    container_name: ncrtc-bms-backend
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ncrtc_bms}:${POSTGRES_PASSWORD:-ncrtc_bms_secret}@db:5432/${POSTGRES_DB:-ncrtc_bms_db}
+      DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-ncrtc_bms}:${POSTGRES_PASSWORD:-ncrtc_bms_secret}@db:5432/${POSTGRES_DB:-ncrtc_bms_db}
+      SECRET_KEY: ${SECRET_KEY:-super-secret-key-change-in-production}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000}
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: >
+      sh -c "
+        alembic upgrade head &&
+        python -m seed.seed_data &&
+        uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+      "
+
+  frontend:
+    build: ./frontend
+    container_name: ncrtc-bms-frontend
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+
+  tick:
+    build: ./backend
+    container_name: ncrtc-bms-tick
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-ncrtc_bms}:${POSTGRES_PASSWORD:-ncrtc_bms_secret}@db:5432/${POSTGRES_DB:-ncrtc_bms_db}
+      DATABASE_URL_SYNC: postgresql://${POSTGRES_USER:-ncrtc_bms}:${POSTGRES_PASSWORD:-ncrtc_bms_secret}@db:5432/${POSTGRES_DB:-ncrtc_bms_db}
+    depends_on:
+      - backend
+    volumes:
+      - ./backend:/app
+    command: python -m tick.tick_script
+    restart: unless-stopped
+
+volumes:
+  pgdata:
